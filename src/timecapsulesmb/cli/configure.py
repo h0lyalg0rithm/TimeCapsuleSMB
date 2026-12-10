@@ -331,6 +331,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         hidden_positive_flags=("--force-disable-smb-signing-and-encryption", "--disable-smb-security"),
         hidden_negative_flags=("--no-force-disable-smb-signing-and-encryption", "--no-disable-smb-security"),
     )
+    # Visible too, so they stay above the suppressed groups for the reason
+    # noted at the security flags.
+    parser.add_argument(
+        "--smb-users",
+        metavar="SPEC",
+        help="Extra SMB logins as name:NTHASH,... (each account has its own password; "
+             "only NT hashes are saved). Replaces the saved TC_SMB_USERS for this configure.",
+    )
+    parser.add_argument(
+        "--add-smb-user",
+        metavar="NAME",
+        action="append",
+        default=None,
+        help="Add (or replace) an SMB login and prompt for that user's own password; "
+             "repeatable. The password is hashed and never stored.",
+    )
     add_boolean_override_arguments(
         parser,
         dest="internal_share_use_disk_root",
@@ -375,20 +391,6 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--ata-idle-seconds", type=ata_idle_seconds_arg, metavar="SECONDS", help=argparse.SUPPRESS)
     parser.add_argument("--ata-standby", type=non_negative_integer_arg, metavar="SECONDS", help=argparse.SUPPRESS)
-    parser.add_argument(
-        "--smb-users",
-        metavar="SPEC",
-        help="Extra SMB logins as name:NTHASH,... (each account has its own password; "
-             "only NT hashes are saved). Replaces the saved TC_SMB_USERS for this configure.",
-    )
-    parser.add_argument(
-        "--add-smb-user",
-        metavar="NAME",
-        action="append",
-        default=None,
-        help="Add (or replace) an SMB login and prompt for that user's own password; "
-             "repeatable. The password is hashed and never stored.",
-    )
     args = parser.parse_args(argv)
     if args.json and not no_input_enabled(args):
         parser.error("--json requires --no-input")
