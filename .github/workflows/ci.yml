@@ -10,9 +10,14 @@ on:
       - 'docs/**'
 
 jobs:
+  # Ubuntu jobs are pinned to 24.04, not ubuntu-latest: that label rolled to
+  # the 26.04 runner image in November 2026, whose apt sources fetch only
+  # Microsoft's repository, so apt-get update finds no Ubuntu packages at
+  # all (build-essential has no installation candidate). 24.04 is the last
+  # image these steps passed on; revisit the pin deliberately, not by label.
   samba-regressions:
     name: Patched Samba regression tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +71,7 @@ jobs:
   # skips the build until something it depends on changes.
   samba-stock-sections:
     name: Stock Samba sections build alone
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -128,7 +133,7 @@ jobs:
   # are audited where they are resolved, in package-app and release.
   audit:
     name: Audit Python dependencies
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     steps:
@@ -165,7 +170,7 @@ jobs:
         # did. macOS's 3 CPUs are busier: 6 workers beat 3 clearly and were
         # never slower than 8 on the shard that ends the job.
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             shard: 1/1
             workers: 8
           - os: macos-latest
@@ -207,7 +212,7 @@ jobs:
       fail-fast: false
       matrix:
         os:
-          - ubuntu-latest
+          - ubuntu-24.04
           - macos-latest
         python-version:
           - "3.9"
@@ -626,7 +631,7 @@ jobs:
   release-draft:
     name: Create Draft Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     needs:
       - release
