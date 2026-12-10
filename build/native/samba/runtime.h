@@ -86,12 +86,22 @@
 #endif
 #define TC_MAXPROC(netbsd4) ((netbsd4) ? TC_NETBSD4_MAXPROC : 90u)
 
+/* Extra SMB logins from the SMB_USERS flash-config key: each name has its
+ * own NT hash (its own password) in smbpasswd, and the wildcard username
+ * map sends every one to Unix root like the AirPort-password login. The
+ * spec string is capped by the native config reader's 256-byte values. */
+#define TC_MAX_SMB_USERS 32
+#define TC_SMB_USER_NAME_MAX 33
+
 struct tc_runtime_config {
     int netbsd4, telemetry, rsync, internal_root, browse_compatibility;
     int any_protocol, require_signing, require_encryption, disable_encryption, netatalk, aio_fork;
     int debug, discovery_debug, advertise_afp;
     unsigned mount_attempts, mount_timeout, mount_poll, ata_idle;
     char ata_standby[32];
+    int smb_user_count;
+    char smb_user_names[TC_MAX_SMB_USERS][TC_SMB_USER_NAME_MAX];
+    char smb_user_hashes[TC_MAX_SMB_USERS][33];
 };
 int tc_runtime_config_load(struct tc_runtime_config *);
 /* Before every smbd start, raise sbmax/maxfiles without lowering larger

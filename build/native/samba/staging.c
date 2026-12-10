@@ -571,6 +571,12 @@ int tc_samba_stage(const struct tc_storage_snapshot *storage, const struct tc_sa
         goto out;
     fprintf(file, "root:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-%08lX:\n", settings->nt_hash,
             (unsigned long)time(NULL));
+    /* Extra logins, each with its own password hash. The username map sends
+     * every name to Unix root, so they authenticate as themselves but share
+     * the root login's filesystem access (DETAIL.md, Login mapping). */
+    for (i = 0; i < (size_t)config->smb_user_count; i++)
+        fprintf(file, "%s:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-%08lX:\n",
+                config->smb_user_names[i], config->smb_user_hashes[i], (unsigned long)time(NULL));
     if (finish(file))
         goto out;
     file = prepare_file(TC_RAM_ROOT "/private/username.map");

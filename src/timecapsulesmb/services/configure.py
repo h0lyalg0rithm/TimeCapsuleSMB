@@ -23,6 +23,7 @@ from timecapsulesmb.core.config import (
 )
 from timecapsulesmb.core.error_codes import CodedError, ErrorCode
 from timecapsulesmb.core.net import canonical_ssh_target, endpoint_host
+from timecapsulesmb.core.smb_users import parse_smb_users, render_smb_users, validate_smb_users_value
 from timecapsulesmb.device import acpd
 from timecapsulesmb.device import probe as device_probe
 from timecapsulesmb.device.compat import (
@@ -143,6 +144,9 @@ class ConfigureFlowRequest:
     debug_logging: bool | None = None
     ata_idle_seconds: object | None = None
     ata_standby: object | None = None
+    # Extra SMB logins spec (name:NTHASH,...), each with its own password.
+    # None keeps the saved TC_SMB_USERS.
+    smb_users: str | None = None
     probe: Callable[[SshConnection], ProbedDeviceState] | None = None
     write_env: Callable[[Path, Mapping[str, str]], None] | None = None
 
@@ -327,6 +331,7 @@ def run_configure_flow(
         debug_logging=request.debug_logging,
         ata_idle_seconds=request.ata_idle_seconds,
         ata_standby=request.ata_standby,
+        smb_users=request.smb_users,
     )
 
     callbacks.stage("ssh_probe")
@@ -609,6 +614,7 @@ def build_configure_env_values(
     debug_logging: bool | None = None,
     ata_idle_seconds: object | None = None,
     ata_standby: object | None = None,
+    smb_users: str | None = None,
 ) -> dict[str, str]:
     values = build_managed_config_env_values(
         existing,
@@ -624,6 +630,7 @@ def build_configure_env_values(
         debug_logging=debug_logging,
         ata_idle_seconds=ata_idle_seconds,
         ata_standby=ata_standby,
+        smb_users=smb_users,
     )
     values.update({
         "TC_HOST": host,
@@ -649,6 +656,7 @@ def build_managed_config_env_values(
     debug_logging: bool | None = None,
     ata_idle_seconds: object | None = None,
     ata_standby: object | None = None,
+    smb_users: str | None = None,
 ) -> dict[str, str]:
     """Apply profile-managed settings without changing device identity or credentials."""
     smb = effective_smb_security(
@@ -706,6 +714,15 @@ def build_managed_config_env_values(
             existing_config_value_or_default(existing, "TC_ATA_STANDBY", "ATA standby timer")
             if ata_standby is None
             else _optional_unsigned_config_value(ata_standby, "TC_ATA_STANDBY")
+        ),
+        "TC_SMB_USERS": (
+            render_smb_users(parse_smb_users(smb_users))
+            if smb_users is not None
+            else (
+                render_smb_users(parse_smb_users(existing.get("TC_SMB_USERS", "")))
+                if validate_smb_users_value(existing.get("TC_SMB_USERS", ""), "TC_SMB_USERS") is None
+                else ""
+            )
         ),
     })
     return values

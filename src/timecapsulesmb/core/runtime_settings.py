@@ -20,6 +20,7 @@ from timecapsulesmb.core.config import (
     parse_bool,
     vfs_aio_fork_enabled_in,
 )
+from timecapsulesmb.core.smb_users import parse_smb_users, render_smb_users, validate_smb_users_value
 
 
 @dataclass(frozen=True)
@@ -74,6 +75,10 @@ class ManagedSettings:
     ata_standby: str | int | None = None
     # Never in the .env: deploy's flag or the app's profile. None is off.
     rsync_enabled: bool | None = None
+    # Extra SMB logins (name:NTHASH,...), each with its own password, all
+    # mapped to root on the device. None reads the .env's TC_SMB_USERS.
+    # Never compared by doctor: the values are password hashes.
+    smb_users: str | None = None
 
 
 @dataclass(frozen=True)
@@ -169,6 +174,18 @@ def _bool_setting(config: AppConfig, key: str, override: bool | None) -> bool:
     return parse_bool(config.get(key, DEFAULTS[key])) if override is None else override
 
 
+def _smb_users_value(config: AppConfig, override: str | None) -> str:
+    """The SMB_USERS spec deploy writes. An override must be valid; a saved
+    .env value has already passed profile validation before deploy renders,
+    and an invalid one here (a direct caller) reads as no extra accounts."""
+    if override is not None:
+        return render_smb_users(parse_smb_users(override))
+    saved = config.get("TC_SMB_USERS", DEFAULTS["TC_SMB_USERS"])
+    if validate_smb_users_value(saved, "TC_SMB_USERS") is not None:
+        return ""
+    return render_smb_users(parse_smb_users(saved))
+
+
 def managed_flash_values(config: AppConfig, settings: ManagedSettings = ManagedSettings()) -> dict[str, str | int]:
     """The Flash config keys the managed settings set, with the values deploy
     writes. Raises ValueError for a value or combination the device refuses."""
@@ -202,6 +219,7 @@ def managed_flash_values(config: AppConfig, settings: ManagedSettings = ManagedS
         "RSYNC_ENABLED": 1 if settings.rsync_enabled else 0,
         "SMBD_DEBUG_LOGGING": 1 if debug_logging else 0,
         "MDNS_DEBUG_LOGGING": 1 if debug_logging else 0,
+        "SMB_USERS": _smb_users_value(config, settings.smb_users),
     }
 
 

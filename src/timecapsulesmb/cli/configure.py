@@ -33,6 +33,7 @@ from timecapsulesmb.cli.runtime import (
 from timecapsulesmb.core.errors import missing_dependency_message, missing_required_python_module
 from timecapsulesmb.core.install import tcapsule_command
 from timecapsulesmb.core.paths import resolve_app_paths
+from timecapsulesmb.core.smb_users import merge_smb_user, nt_hash, parse_smb_users
 from timecapsulesmb.identity import ensure_install_id
 from timecapsulesmb.services import configure as configure_service
 from timecapsulesmb.services.configure import build_configure_env_values, write_configure_env_file
@@ -374,6 +375,20 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     parser.add_argument("--ata-idle-seconds", type=ata_idle_seconds_arg, metavar="SECONDS", help=argparse.SUPPRESS)
     parser.add_argument("--ata-standby", type=non_negative_integer_arg, metavar="SECONDS", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--smb-users",
+        metavar="SPEC",
+        help="Extra SMB logins as name:NTHASH,... (each account has its own password; "
+             "only NT hashes are saved). Replaces the saved TC_SMB_USERS for this configure.",
+    )
+    parser.add_argument(
+        "--add-smb-user",
+        metavar="NAME",
+        action="append",
+        default=None,
+        help="Add (or replace) an SMB login and prompt for that user's own password; "
+             "repeatable. The password is hashed and never stored.",
+    )
     args = parser.parse_args(argv)
     if args.json and not no_input_enabled(args):
         parser.error("--json requires --no-input")
@@ -539,6 +554,37 @@ def main(argv: Optional[list[str]] = None) -> int:
         else:
             prompt_host_and_password(existing, values, discovered_host, ssh_opts)
 
+        # Extra SMB logins: --smb-users replaces the saved spec outright;
+        # each --add-smb-user prompts for that user's own password (never
+        # stored, only its NT hash) and sets that user's entry. Neither
+        # option keeps the saved TC_SMB_USERS.
+        smb_users_spec = args.smb_users
+        for smb_user in args.add_smb_user or []:
+            entered = read_terminal_line(
+                f"Password for SMB user {smb_user}: ",
+                secret=True,
+                noninteractive_message=CONFIGURE_NONINTERACTIVE_MESSAGE,
+            )
+            if not entered:
+                return fail_configure(f"Password for SMB user {smb_user} cannot be blank.")
+            confirmed = read_terminal_line(
+                f"Confirm password for SMB user {smb_user}: ",
+                secret=True,
+                noninteractive_message=CONFIGURE_NONINTERACTIVE_MESSAGE,
+            )
+            if entered != confirmed:
+                return fail_configure(f"Passwords for SMB user {smb_user} do not match.")
+            base_spec = smb_users_spec if smb_users_spec is not None else existing.get("TC_SMB_USERS", "")
+            try:
+                smb_users_spec = merge_smb_user(base_spec, smb_user, nt_hash(entered))
+            except ValueError as exc:
+                return fail_configure(str(exc))
+        if smb_users_spec is not None:
+            try:
+                parse_smb_users(smb_users_spec)
+            except ValueError as exc:
+                return fail_configure(str(exc))
+
         class ConfigureRetry(Exception):
             pass
 
@@ -630,6 +676,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                         debug_logging=args.debug_logging,
                         ata_idle_seconds=args.ata_idle_seconds,
                         ata_standby=args.ata_standby,
+                        smb_users=smb_users_spec,
                         probe=probe_for_context,
                         write_env=lambda path, output: write_configure_env_file(path, output, persist_password=True),
                     ),

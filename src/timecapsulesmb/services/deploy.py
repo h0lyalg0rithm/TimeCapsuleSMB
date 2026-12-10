@@ -2065,6 +2065,9 @@ def render_flash_runtime_config(
         ("RSYNC_ENABLED", managed["RSYNC_ENABLED"]),
         ("SMBD_DEBUG_LOGGING", managed["SMBD_DEBUG_LOGGING"]),
         ("MDNS_DEBUG_LOGGING", managed["MDNS_DEBUG_LOGGING"]),
+        # Extra SMB logins, each with its own password hash. Omitted when
+        # there are none, so a device without them keeps its exact old file.
+        *((("SMB_USERS", managed["SMB_USERS"]),) if managed["SMB_USERS"] else ()),
     ]
     return "\n".join(_render_flash_config_assignment(key, value) for key, value in values) + "\n"
 

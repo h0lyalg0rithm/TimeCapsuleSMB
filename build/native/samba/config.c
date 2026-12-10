@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "../common/config.h"
+#include <ctype.h>
 #include <sys/utsname.h>
 
 static int boolean(const struct config_item *item, int fallback) {
@@ -14,6 +15,74 @@ static unsigned number(const struct config_item *item, unsigned fallback, unsign
     errno = 0;
     n = strtoul(item->value, &end, 10);
     return errno || *end || n < minimum || n > maximum ? fallback : (unsigned)n;
+}
+
+static int smb_user_name_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+static char *smb_user_trim(char *text) {
+    char *end;
+    while (isspace((unsigned char)*text))
+        text++;
+    end = text + strlen(text);
+    while (end > text && isspace((unsigned char)end[-1]))
+        *--end = '\0';
+    return text;
+}
+/* Extra SMB logins from SMB_USERS ("name:NTHASH,..."). Deploy validates the
+ * spec it writes; a hand-edited file must not stop Samba starting, so an
+ * invalid entry is skipped with a warning (the entry itself, holding a
+ * password hash, is never logged) and the root login is unaffected. */
+static void smb_users_parse(struct tc_runtime_config *config, const char *value) {
+    char buf[TC_CONFIG_VALUE_MAX];
+    char *save = NULL, *entry;
+    int i;
+    if (!value || !*value)
+        return;
+    snprintf(buf, sizeof(buf), "%s", value);
+    for (entry = strtok_r(buf, ",", &save); entry; entry = strtok_r(NULL, ",", &save)) {
+        char *colon = strchr(entry, ':');
+        char *name, *hash;
+        size_t length;
+        int valid, duplicate;
+        if (!colon) {
+            fprintf(stderr, "settings: ignoring SMB_USERS entry without a hash\n");
+            continue;
+        }
+        *colon = '\0';
+        name = smb_user_trim(entry);
+        hash = smb_user_trim(colon + 1);
+        length = strlen(name);
+        valid = length >= 1 && length < TC_SMB_USER_NAME_MAX &&
+                isalnum((unsigned char)name[0]) && !smb_user_name_equal(name, "root");
+        for (i = 1; valid && name[i]; i++)
+            valid = isalnum((unsigned char)name[i]) || name[i] == '.' || name[i] == '_' || name[i] == '-';
+        valid = valid && strlen(hash) == 32;
+        for (i = 0; valid && hash[i]; i++)
+            valid = isxdigit((unsigned char)hash[i]);
+        duplicate = 0;
+        for (i = 0; valid && i < config->smb_user_count; i++)
+            duplicate = duplicate || smb_user_name_equal(name, config->smb_user_names[i]);
+        if (!valid || duplicate) {
+            fprintf(stderr, "settings: ignoring invalid SMB_USERS entry\n");
+            continue;
+        }
+        if (config->smb_user_count >= TC_MAX_SMB_USERS) {
+            fprintf(stderr, "settings: SMB_USERS has more than %d users; ignoring the rest\n", TC_MAX_SMB_USERS);
+            break;
+        }
+        strcpy(config->smb_user_names[config->smb_user_count], name);
+        for (i = 0; hash[i]; i++)
+            config->smb_user_hashes[config->smb_user_count][i] = (char)toupper((unsigned char)hash[i]);
+        config->smb_user_hashes[config->smb_user_count][i] = '\0';
+        config->smb_user_count++;
+    }
 }
 
 int tc_runtime_config_load(struct tc_runtime_config *config) {
@@ -35,7 +104,8 @@ int tc_runtime_config_load(struct tc_runtime_config *config) {
                                   {"DISKD_USE_VOLUME_MOUNT_POLL_SECONDS", "", 0},
                                   {"ATA_IDLE_SECONDS", "", 0},
                                   {"ATA_STANDBY", "", 0},
-                                  {"REQUIRE_SMB_SIGNING", "", 0}};
+                                  {"REQUIRE_SMB_SIGNING", "", 0},
+                                  {"SMB_USERS", "", 0}};
     struct utsname system;
     memset(config, 0, sizeof(*config));
     if (config_read_snapshot(TC_FLASH_CONFIG_PATH, items, sizeof(items) / sizeof(items[0])))
@@ -70,6 +140,8 @@ int tc_runtime_config_load(struct tc_runtime_config *config) {
             return -1;
         strcpy(config->ata_standby, items[16].value);
     }
+    if (items[18].present)
+        smb_users_parse(config, items[18].value);
     if (config->telemetry < 0 || config->rsync < 0 || config->internal_root < 0 ||
         config->browse_compatibility < 0 || config->any_protocol < 0 || config->require_signing < 0 ||
         config->require_encryption < 0 || config->disable_encryption < 0 || config->netatalk < 0 ||

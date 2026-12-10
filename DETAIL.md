@@ -397,6 +397,7 @@ Before each `smbd` start the manager raises three kernel limits that are too low
 Login mapping:
 - the RAM `smbpasswd` has one `root` entry, made from the AirPort password (`syPW`)
 - the RAM `username.map` contains `!root = root` and `root = *`, so every SMB username maps to Unix `root`
+- extra logins: `TC_SMB_USERS` in the .env (rendered as `SMB_USERS` in `/mnt/Flash/tcapsulesmb.conf`) adds one `smbpasswd` entry per `name:NTHASH` pair, each with **its own password** — set them with `tcapsule configure --add-smb-user NAME` (prompts for that user's password; only its NT hash is saved, in the `.env` and the mode-0600 Flash config) or `--smb-users name:NTHASH,...`. The wildcard map still sends every extra name to Unix `root`, and shares still force `root`, so an extra login has its own credential (its own keychain entry and Time Machine identity) but the same filesystem access as the AirPort-password login. It is a separate password, not a permission boundary. At most 32 users, and the whole list must fit the device config reader's 255 characters. Removing a user means removing its pair from `TC_SMB_USERS` and deploying again; a hand-edited invalid entry on the device is skipped with a log line and the `root` login is unaffected.
 
 The runtime config at `/mnt/Memory/samba4/etc/smb.conf` is rebuilt at every boot. `/mnt/Memory` is a RAM disk, so edits there, such as a one-off `log level = ...`, are lost at the next reboot, along with the RAM logs.
 

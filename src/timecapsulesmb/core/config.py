@@ -9,6 +9,7 @@ import re
 from timecapsulesmb.core.net import ipv4_literal, ipv6_literal, is_link_local_ip, parse_endpoint
 from timecapsulesmb.core.paths import atomic_write_bytes, resolve_app_paths
 from timecapsulesmb.core.smb_policy import validate_smb_protocol_options
+from timecapsulesmb.core.smb_users import validate_smb_users_value
 
 MAX_DNS_LABEL_BYTES = 63
 MAX_NETBIOS_NAME_BYTES = 15
@@ -63,6 +64,7 @@ DEFAULTS = {
     "TC_DEBUG_LOGGING": "false",
     "TC_ATA_IDLE_SECONDS": "300",
     "TC_ATA_STANDBY": "",
+    "TC_SMB_USERS": "",
 }
 
 ENV_FILE_KEYS = [
@@ -81,6 +83,7 @@ ENV_FILE_KEYS = [
     "TC_DEBUG_LOGGING",
     "TC_ATA_IDLE_SECONDS",
     "TC_ATA_STANDBY",
+    "TC_SMB_USERS",
     "TC_CONFIGURE_ID",
     # The AirPort MAC configure confirmed, so commands find the device again
     # after DHCP moves it (services.locate).
@@ -518,6 +521,7 @@ CONFIG_VALIDATORS: dict[str, Callable[[str, str], Optional[str]]] = {
     "TC_DEBUG_LOGGING": validate_bool,
     "TC_ATA_IDLE_SECONDS": validate_unsigned_integer,
     "TC_ATA_STANDBY": validate_optional_unsigned_integer,
+    "TC_SMB_USERS": validate_smb_users_value,
 }
 
 
@@ -543,6 +547,7 @@ CONFIGURE_VALIDATED_KEYS = (
     "TC_DEBUG_LOGGING",
     "TC_ATA_IDLE_SECONDS",
     "TC_ATA_STANDBY",
+    "TC_SMB_USERS",
 )
 MANAGED_VALIDATED_KEYS = (
     "TC_HOST",
@@ -559,6 +564,7 @@ MANAGED_VALIDATED_KEYS = (
     "TC_DEBUG_LOGGING",
     "TC_ATA_IDLE_SECONDS",
     "TC_ATA_STANDBY",
+    "TC_SMB_USERS",
 )
 MANAGED_REQUIRED_FILE_KEYS = (
     "TC_HOST",

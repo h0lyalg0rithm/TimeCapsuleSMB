@@ -617,3 +617,34 @@ def test_a_payload_without_a_checksums_file_is_copied_unchecked(stage):
     root, payload, run = stage
     result = run()
     assert result.returncode == 0 and result.stdout.decode().strip() == "copy=0 crc=-1 read=-1 missing=0"
+
+
+def test_extra_smb_users_stage_with_their_own_hashes(stage):
+    # SMB_USERS entries land in smbpasswd beside root, each with its own NT
+    # hash; the username map keeps sending every name to Unix root.
+    root, payload, run = stage
+    alice = "8846F7EAEE8FB117AD06BDD830B7586C"
+    bob = "31D6CFE0D16AE931B73C59D7E0C089C0"
+    (root / "runtime.conf").write_text(f"SMB_USERS=alice:{alice},bob:{bob.lower()}\n")
+    result = run()
+    assert result.returncode == 0, result.stderr
+    lines = (root / "ram/private/smbpasswd").read_text().splitlines()
+    assert lines[0].startswith("root:0:") and ":0123456789ABCDEF0123456789ABCDEF:" in lines[0]
+    assert lines[1].startswith("alice:0:") and f":{alice}:" in lines[1]
+    assert lines[2].startswith("bob:0:") and f":{bob}:" in lines[2]
+    assert (root / "ram/private/username.map").read_text() == "!root = root\nroot = *\n"
+
+
+def test_invalid_smb_user_entries_are_skipped_not_fatal(stage):
+    # A hand-edited Flash config must not stop Samba: root still stages, the
+    # valid user still stages, and no hash reaches the log.
+    root, payload, run = stage
+    alice = "8846F7EAEE8FB117AD06BDD830B7586C"
+    (root / "runtime.conf").write_text(
+        f"SMB_USERS=root:{alice},alice:{alice},mallory:not-a-hash,alice:{alice}\n"
+    )
+    result = run()
+    assert result.returncode == 0, result.stderr
+    lines = (root / "ram/private/smbpasswd").read_text().splitlines()
+    assert [line.split(":")[0] for line in lines] == ["root", "alice"]
+    assert b"not-a-hash" not in result.stderr and alice.encode() not in result.stderr
