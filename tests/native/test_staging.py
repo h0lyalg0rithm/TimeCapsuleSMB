@@ -66,6 +66,7 @@ def stage_tools(tmp_path_factory):
                "native/common/acp.c"]
     compile_modules(binary, modules,
                     flags=(f'-DTC_FLASH_CONFIG_PATH="{root}/runtime.conf"',
+                           f'-DTC_PASSWD_PATH="{root}/master.passwd"',
                            f'-DTC_RAM_ROOT="{root}/ram"', f'-DTC_LOCKS_ROOT="{root}/locks"',
                            f'-DTC_VOLUMES_ROOT="{root}"', "-I", str(ROOT / "build/native")),
                     extra_sources=(ROOT / "tests/native/unit/test_staging.c",))
@@ -83,6 +84,7 @@ def stage(stage_tools):
     (payload / "rsync").write_bytes(b"rsync-image")
     (payload / "rsyncd.conf").write_bytes(RSYNC_GLOBALS)
     (root / "runtime.conf").write_text("RSYNC_ENABLED=1\n")
+    (root / "master.passwd").write_text("root::0:0::0:0:&:/:/bin/sh\n")
     mounts = root / "mounts"
     mounts.write_text(f"{root}/dk2 dk2 1\n")
 
@@ -630,9 +632,28 @@ def test_extra_smb_users_stage_with_their_own_hashes(stage):
     assert result.returncode == 0, result.stderr
     lines = (root / "ram/private/smbpasswd").read_text().splitlines()
     assert lines[0].startswith("root:0:") and ":0123456789ABCDEF0123456789ABCDEF:" in lines[0]
-    assert lines[1].startswith("alice:0:") and f":{alice}:" in lines[1]
-    assert lines[2].startswith("bob:0:") and f":{bob}:" in lines[2]
-    assert (root / "ram/private/username.map").read_text() == "!root = root\nroot = *\n"
+    assert lines[1].startswith("alice:1001:") and f":{alice}:" in lines[1]
+    assert lines[2].startswith("bob:1002:") and f":{bob}:" in lines[2]
+    # Extra logins map to themselves and, with extras configured, there is
+    # no wildcard: an unlisted name can no longer fall through to root.
+    assert (root / "ram/private/username.map").read_text() == (
+        "!root = root\nalice = alice\nbob = bob\n"
+    )
+    # Samba needs a Unix user for each mapped name: staging adds them to
+    # master.passwd (uids from 1001, no shell login; pwd_mkdb regenerates
+    # passwd/pwd.db on the device), once only.
+    master = (root / "master.passwd").read_text()
+    assert "alice:*:1001:0::0:0:Extra SMB user:/nonexistent:/sbin/nologin\n" in master
+    assert "bob:*:1002:0::0:0:Extra SMB user:/nonexistent:/sbin/nologin\n" in master
+    assert run().returncode == 0
+    assert (root / "master.passwd").read_text().count("alice:") == 1
+    # Each login has an owner-only home folder at the share top. (Ownership
+    # itself is asserted through smbpasswd's uid above: this host test runs
+    # unprivileged, so its chown to 1001/1002 cannot succeed here.)
+    for login in ("alice", "bob"):
+        home = root / "dk2/ShareRoot" / login
+        assert home.is_dir()
+        assert home.stat().st_mode & 0o777 == 0o700
 
 
 def test_invalid_smb_user_entries_are_skipped_not_fatal(stage):
@@ -647,4 +668,8 @@ def test_invalid_smb_user_entries_are_skipped_not_fatal(stage):
     assert result.returncode == 0, result.stderr
     lines = (root / "ram/private/smbpasswd").read_text().splitlines()
     assert [line.split(":")[0] for line in lines] == ["root", "alice"]
+    assert (root / "ram/private/username.map").read_text() == "!root = root\nalice = alice\n"
+    assert "mallory:" not in (root / "master.passwd").read_text()
+    assert (root / "dk2/ShareRoot/alice").is_dir()
+    assert not (root / "dk2/ShareRoot/mallory").exists()
     assert b"not-a-hash" not in result.stderr and alice.encode() not in result.stderr

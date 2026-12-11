@@ -484,3 +484,19 @@ def test_invalid_configuration_is_rejected_before_render(renderer, text):
     config.write_text(text)
     result = subprocess.run([str(binary)], input=b"[]", capture_output=True, timeout=5)
     assert result.returncode == 2 and result.stdout == b""
+
+
+def test_extra_smb_users_are_valid_users_beside_root(renderer):
+    # Extra logins map to themselves, so shares must list them by name or
+    # Samba refuses them before the password check. With extras configured
+    # there is no force user/group: files belong to their creator and are
+    # owner-only (staging gives each login a Unix user and home folder).
+    alice = "8846F7EAEE8FB117AD06BDD830B7586C"
+    bob = "31D6CFE0D16AE931B73C59D7E0C089C0"
+    conf = render(renderer, {"SMB_USERS": f"alice:{alice},bob:{bob}"})
+    for name in conf.sections()[1:]:
+        share = conf[name]
+        assert share["valid users"] == "root alice bob"
+        assert "force user" not in share and "force group" not in share
+        assert share["create mask"] == "0600" and share["directory mask"] == "0700"
+        assert share["force create mode"] == "0600" and share["force directory mode"] == "0700"

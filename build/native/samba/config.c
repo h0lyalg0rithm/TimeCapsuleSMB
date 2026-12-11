@@ -257,13 +257,24 @@ int tc_samba_render(FILE *file, const struct tc_runtime_config *config,
     for (i = 0; i < shares->count; i++) {
         const struct tc_share *share = &shares->values[i];
         char section[TC_SHARE_NAME_MAX];
+        /* Extra logins map to themselves (staging.c username.map), so each
+         * must be listed here by its own name for its own password to be
+         * checked; force user=root below still gives every login root
+         * file access. Names carry no spaces (config.c validation). */
+        char valid_users[TC_MAX_SMB_USERS * (TC_SMB_USER_NAME_MAX + 1) + 8];
+        int u;
+        size_t valid_used = (size_t)snprintf(valid_users, sizeof(valid_users), "root");
         tc_share_section(section, share->name);
+        for (u = 0; u < config->smb_user_count; u++)
+            valid_used += (size_t)snprintf(valid_users + valid_used,
+                                          sizeof(valid_users) - valid_used,
+                                          " %s", config->smb_user_names[u]);
         fprintf(file,
                 "\n[%s]\n    path = %s\n    browseable = yes\n    read only = no\n"
-                "    guest ok = no\n    valid users = root\n    veto files = /.samba4/.tc-xsym.*/\n"
+                "    guest ok = no\n    valid users = %s\n    veto files = /.samba4/.tc-xsym.*/\n"
                 "    delete veto files = yes\n"
                 "    vfs objects = catia fruit streams_xattr acl_xattr xattr_tdb%s\n",
-                section, share->path, config->aio_fork ? " aio_fork" : "");
+                section, share->path, valid_users, config->aio_fork ? " aio_fork" : "");
         /* Each helper holds up to an 8 MiB buffer. One Mac used at most two
          * helpers in benchmarks on both device families, and more were no
          * faster; two bound the memory to 16 MiB per client per mounted share. */
@@ -286,10 +297,20 @@ int tc_samba_render(FILE *file, const struct tc_runtime_config *config,
                 "    fruit:time machine = yes\n    tc:native symlinks = yes\n"
                 "    xattr_tdb:file = %s/private/xattr.tdb\n"
                 "    tc:volume uuid = %s\n"
-                "    tc:volume device = %s\n"
-                "    force user = root\n    force group = wheel\n    create mask = 0666\n"
-                "    directory mask = 0777\n    force create mode = 0666\n    force directory mode = 0777\n",
+                "    tc:volume device = %s\n",
                 config->netatalk ? "netatalk" : "stream", payload, share->uuid, share->device);
+        if (config->smb_user_count) {
+            /* Per-user ownership: staging created a Unix user and a 0700
+             * home folder for each extra login, so files belong to their
+             * creator and stay owner-only. No force user/group. */
+            fputs("    create mask = 0600\n    directory mask = 0700\n"
+                  "    force create mode = 0600\n    force directory mode = 0700\n",
+                  file);
+        } else {
+            fputs("    force user = root\n    force group = wheel\n    create mask = 0666\n"
+                  "    directory mask = 0777\n    force create mode = 0666\n    force directory mode = 0777\n",
+                  file);
+        }
     }
     return ferror(file) ? -1 : 0;
 }

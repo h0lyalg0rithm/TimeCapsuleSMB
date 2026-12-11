@@ -1,7 +1,15 @@
 #include "staging.h"
 #include "../common/worker.h"
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#ifndef TC_PASSWD_PATH
+#define TC_PASSWD_PATH "/etc/master.passwd"
+#endif
 
 static int clear_directory(const char *path, unsigned depth) {
     DIR *dir;
@@ -122,6 +130,152 @@ static int finish(FILE *file) {
     if (fclose(file))
         failed = 1;
     return failed ? -1 : 0;
+}
+/* An extra SMB login maps to itself in username.map, so Samba needs a Unix
+ * user of that name to build its session token. NetBSD's getpwnam reads
+ * /etc/pwd.db, which is generated from /etc/master.passwd; the root
+ * filesystem is a RAM disk rebuilt at every boot, so staging adds any
+ * missing entries to master.passwd (uid from 1001, gid wheel, no shell
+ * login; the SMB password lives only in smbpasswd) and runs pwd_mkdb to
+ * regenerate passwd/pwd.db, without which the new names stay invisible.
+ * Staging runs again on every settings reload, so an entry already present
+ * is left alone. A failure here only warns: the root login does not depend
+ * on these entries. */
+static char *read_passwd_text(void) {
+    struct stat st;
+    FILE *file = fopen(TC_PASSWD_PATH, "r");
+    char *text;
+    size_t length;
+    if (!file) {
+        fprintf(stderr, "stage: cannot read %s: %s\n", TC_PASSWD_PATH, strerror(errno));
+        return NULL;
+    }
+    if (fstat(fileno(file), &st)) {
+        fprintf(stderr, "stage: cannot stat %s: %s\n", TC_PASSWD_PATH, strerror(errno));
+        fclose(file);
+        return NULL;
+    }
+    text = malloc((size_t)st.st_size + 1);
+    if (!text) {
+        fclose(file);
+        fprintf(stderr, "stage: cannot allocate for %s\n", TC_PASSWD_PATH);
+        return NULL;
+    }
+    length = fread(text, 1, (size_t)st.st_size, file);
+    fclose(file);
+    text[length] = '\0';
+    return text;
+}
+static void run_pwd_mkdb(void) {
+    pid_t pid = fork();
+    int status;
+    if (pid == 0) {
+        execl("/usr/sbin/pwd_mkdb", "pwd_mkdb", TC_PASSWD_PATH, (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0) {
+        fprintf(stderr, "stage: cannot run pwd_mkdb: %s\n", strerror(errno));
+        return;
+    }
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (errno == ECHILD)
+        return; /* the supervisor reaped it */
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        fprintf(stderr, "stage: pwd_mkdb failed (%d)\n", status);
+}
+static void ensure_smb_unix_users(const struct tc_runtime_config *config) {
+    int u, changed = 0;
+    for (u = 0; u < config->smb_user_count; u++) {
+        const char *name = config->smb_user_names[u];
+        FILE *file;
+        char *text, prefix[TC_SMB_USER_NAME_MAX + 2], needle[64];
+        size_t prefix_length;
+        int uid;
+        text = read_passwd_text();
+        if (!text)
+            return;
+        snprintf(prefix, sizeof(prefix), "%s:", name);
+        prefix_length = strlen(prefix);
+        if (!strncmp(text, prefix, prefix_length) ||
+            (snprintf(needle, sizeof(needle), "\n%s", prefix), strstr(text, needle))) {
+            free(text);
+            continue;
+        }
+        uid = 1001 + u;
+        for (;;) {
+            snprintf(needle, sizeof(needle), ":%d:", uid);
+            if (!strstr(text, needle) || uid > 60000)
+                break;
+            uid++;
+        }
+        free(text);
+        file = fopen(TC_PASSWD_PATH, "a");
+        if (!file) {
+            fprintf(stderr, "stage: cannot append to %s: %s\n", TC_PASSWD_PATH, strerror(errno));
+            return;
+        }
+        fprintf(file, "%s:*:%d:0::0:0:Extra SMB user:/nonexistent:/sbin/nologin\n", name, uid);
+        if (finish(file)) {
+            fprintf(stderr, "stage: cannot write %s: %s\n", TC_PASSWD_PATH, strerror(errno));
+            return;
+        }
+        changed = 1;
+    }
+    if (changed)
+        run_pwd_mkdb();
+}
+/* The uid staging assigned `name` in master.passwd, for its smbpasswd
+ * entry: Samba expects the passdb uid to be the Unix user's uid. */
+static int smb_unix_uid(const char *name) {
+    char *text = read_passwd_text(), *line, prefix[TC_SMB_USER_NAME_MAX + 2];
+    size_t prefix_length;
+    int uid = 0;
+    if (!text)
+        return 0;
+    snprintf(prefix, sizeof(prefix), "%s:", name);
+    prefix_length = strlen(prefix);
+    for (line = text; *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : line + strlen(line)) {
+        char *first, *second;
+        if (strncmp(line, prefix, prefix_length))
+            continue;
+        first = strchr(line + prefix_length, ':');
+        second = first ? strchr(first + 1, ':') : NULL;
+        if (second)
+            uid = (int)strtol(first + 1, NULL, 10);
+        break;
+    }
+    free(text);
+    return uid;
+}
+/* Each extra login's folder at the top of every share, owned by its Unix
+ * user and owner-only, so logins cannot read each other's files there
+ * (shares also create owner-only files outside it, config.c). Only the
+ * folder itself is managed: existing contents keep their ownership, and
+ * a chown failure (a host test running unprivileged) only warns. */
+static void ensure_smb_home_folders(const struct tc_runtime_config *config,
+                                    const struct tc_share_set *shares) {
+    size_t s;
+    int u;
+    for (s = 0; s < shares->count; s++) {
+        if (tc_make_dir(shares->values[s].path, 0755))
+            continue;
+        for (u = 0; u < config->smb_user_count; u++) {
+            char home[512];
+            int uid = smb_unix_uid(config->smb_user_names[u]);
+            if (snprintf(home, sizeof(home), "%s/%s", shares->values[s].path,
+                         config->smb_user_names[u]) >= (int)sizeof(home)) {
+                fprintf(stderr, "stage: SMB home folder name too long for %s\n", shares->values[s].path);
+                continue;
+            }
+            if (tc_make_dir(home, 0700))
+                continue;
+            if (chown(home, (uid_t)uid, 0))
+                fprintf(stderr, "stage: cannot chown %s to %d: %s\n", home, uid, strerror(errno));
+            if (chmod(home, 0700))
+                fprintf(stderr, "stage: cannot chmod %s: %s\n", home, strerror(errno));
+        }
+    }
 }
 /* rsync's modules are the SMB shares, each under the share's name serving the
  * share's folder (tc_shares_build), so rsync://host/ lists what Finder shows.
@@ -569,20 +723,36 @@ int tc_samba_stage(const struct tc_storage_snapshot *storage, const struct tc_sa
     file = prepare_file(TC_RAM_ROOT "/private/smbpasswd");
     if (!file)
         goto out;
+    ensure_smb_unix_users(config);
+    ensure_smb_home_folders(config, &storage->shares);
     fprintf(file, "root:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-%08lX:\n", settings->nt_hash,
             (unsigned long)time(NULL));
     /* Extra logins, each with its own password hash. The username map sends
      * every name to Unix root, so they authenticate as themselves but share
      * the root login's filesystem access (DETAIL.md, Login mapping). */
     for (i = 0; i < (size_t)config->smb_user_count; i++)
-        fprintf(file, "%s:0:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-%08lX:\n",
-                config->smb_user_names[i], config->smb_user_hashes[i], (unsigned long)time(NULL));
+        fprintf(file, "%s:%d:XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX:%s:[U          ]:LCT-%08lX:\n",
+                config->smb_user_names[i], smb_unix_uid(config->smb_user_names[i]),
+                config->smb_user_hashes[i], (unsigned long)time(NULL));
     if (finish(file))
         goto out;
     file = prepare_file(TC_RAM_ROOT "/private/username.map");
     if (!file)
         goto out;
-    fputs("!root = root\nroot = *\n", file);
+    fputs("!root = root\n", file);
+    /* An extra login must map to itself here, before the wildcard below:
+     * Samba maps the client name to a Unix name first and only then looks
+     * that name up in smbpasswd, so the wildcard would check an extra
+     * login's password against the root entry and ignore its own. Shares
+     * still force user=root, so filesystem access is unchanged. */
+    for (i = 0; i < (size_t)config->smb_user_count; i++)
+        fprintf(file, "%s = %s\n", config->smb_user_names[i], config->smb_user_names[i]);
+    /* With extra logins there is no wildcard: an unlisted name maps to
+     * itself, finds no smbpasswd entry and is refused, instead of falling
+     * through to root. Without extras the wildcard keeps the historical
+     * any-name-with-the-AirPort-password login. */
+    if (!config->smb_user_count)
+        fputs("root = *\n", file);
     if (finish(file))
         goto out;
     failed = 0;
